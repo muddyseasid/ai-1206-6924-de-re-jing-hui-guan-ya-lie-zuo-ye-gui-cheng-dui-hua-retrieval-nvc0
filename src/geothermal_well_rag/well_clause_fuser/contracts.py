@@ -19,6 +19,7 @@ class FusionConfig:
     bm25_scale_multiplier: float = 1.0
     vector_scale_multiplier: float = 1.0
     top_k: int = 5
+    ips_relevance_epsilon_rel: float = 0.015
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "FusionConfig":
@@ -32,6 +33,7 @@ class FusionConfig:
             bm25_scale_multiplier=float(data.get("bm25_scale_multiplier", 1.0)),
             vector_scale_multiplier=float(data.get("vector_scale_multiplier", 1.0)),
             top_k=int(data.get("top_k", 5)),
+            ips_relevance_epsilon_rel=float(data.get("ips_relevance_epsilon_rel", 0.015)),
         )
 
 

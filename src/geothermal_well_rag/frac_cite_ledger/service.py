@@ -44,6 +44,44 @@ class FracCiteLedgerService:
         }
 
     @staticmethod
+    def _row_to_entry(row: Any) -> ChecklistLedgerEntry:
+        """Reconstruct a ledger entry dataclass from a cite_ledger row."""
+        return ChecklistLedgerEntry(
+            seq_no=int(row["seq_no"]),
+            entry_id=str(row["entry_id"]),
+            timestamp_utc=str(row["timestamp_utc"]),
+            operator_id=str(row["operator_id"]),
+            well_zone=str(row["well_zone"]),
+            config_hash=str(row["config_hash"]),
+            query_digest=str(row["query_digest"]),
+            cited_clause_ids=tuple(json.loads(str(row["cited_clause_ids_json"]))),
+            revoked_blocked_ids=tuple(json.loads(str(row["revoked_blocked_ids_json"]))),
+            verdict=str(row["verdict"]),
+            payload=json.loads(str(row["payload_json"])),
+            prev_hash=str(row["prev_hash"]),
+            entry_hash=str(row["entry_hash"]),
+            request_fingerprint=str(row["request_fingerprint"]) if "request_fingerprint" in row.keys() else "",
+        )
+
+    def find_receipt_by_fingerprint(
+        self,
+        request_fingerprint: str,
+        config_hash: str | None = None,
+    ) -> ChecklistLedgerEntry | None:
+        """Return the earliest receipt recorded for an idempotent request fingerprint."""
+        if not request_fingerprint:
+            return None
+        sql = "SELECT * FROM cite_ledger WHERE request_fingerprint = ?"
+        params: list[Any] = [request_fingerprint]
+        if config_hash is not None:
+            sql += " AND config_hash = ?"
+            params.append(config_hash)
+        sql += " ORDER BY seq_no ASC LIMIT 1"
+        with self.store.connect() as conn:
+            row = conn.execute(sql, params).fetchone()
+        return self._row_to_entry(row) if row is not None else None
+
+    @staticmethod
     def _compute_entry_hash(
         prev_hash: str,
         entry_id: str,
@@ -82,8 +120,14 @@ class FracCiteLedgerService:
         revoked_blocked_ids: Sequence[str],
         verdict: str,
         payload: dict[str, Any],
+        request_fingerprint: str = "",
     ) -> ChecklistLedgerEntry:
-        """Append a hash-chained operational checklist receipt inside BEGIN IMMEDIATE."""
+        """Append a hash-chained operational checklist receipt inside BEGIN IMMEDIATE.
+
+        When ``request_fingerprint`` is provided and a receipt with the same
+        fingerprint already exists, the original entry is returned unchanged so
+        idempotent retries never double-record the ledger.
+        """
         if config_hash != self.active_config_hash:
             self.invalidate_cache(config_hash)
 
@@ -94,6 +138,15 @@ class FracCiteLedgerService:
         revoked = tuple(str(r) for r in revoked_blocked_ids)
 
         with self.store.immediate_tx() as conn:
+            if request_fingerprint:
+                dup = conn.execute(
+                    "SELECT * FROM cite_ledger WHERE request_fingerprint = ? "
+                    "ORDER BY seq_no ASC LIMIT 1",
+                    (request_fingerprint,),
+                ).fetchone()
+                if dup is not None:
+                    return self._row_to_entry(dup)
+
             last = conn.execute(
                 "SELECT entry_hash FROM cite_ledger ORDER BY seq_no DESC LIMIT 1"
             ).fetchone()
@@ -116,8 +169,8 @@ class FracCiteLedgerService:
                 INSERT INTO cite_ledger (
                     entry_id, timestamp_utc, operator_id, well_zone, config_hash,
                     query_digest, cited_clause_ids_json, revoked_blocked_ids_json,
-                    verdict, payload_json, prev_hash, entry_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    verdict, payload_json, prev_hash, entry_hash, request_fingerprint
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     entry_id,
@@ -132,6 +185,7 @@ class FracCiteLedgerService:
                     canonical_json(payload),
                     prev_hash,
                     entry_hash,
+                    request_fingerprint,
                 ),
             )
             seq_no = int(cur.lastrowid)
@@ -151,6 +205,7 @@ class FracCiteLedgerService:
             payload=dict(payload),
             prev_hash=prev_hash,
             entry_hash=entry_hash,
+            request_fingerprint=request_fingerprint,
         )
 
     def list_receipts(self, limit: int = 50, config_hash: str | None = None) -> list[ChecklistLedgerEntry]:
@@ -166,24 +221,7 @@ class FracCiteLedgerService:
                 (limit,),
             ).fetchall()
 
-        entries = [
-            ChecklistLedgerEntry(
-                seq_no=int(r["seq_no"]),
-                entry_id=str(r["entry_id"]),
-                timestamp_utc=str(r["timestamp_utc"]),
-                operator_id=str(r["operator_id"]),
-                well_zone=str(r["well_zone"]),
-                config_hash=str(r["config_hash"]),
-                query_digest=str(r["query_digest"]),
-                cited_clause_ids=tuple(json.loads(str(r["cited_clause_ids_json"]))),
-                revoked_blocked_ids=tuple(json.loads(str(r["revoked_blocked_ids_json"]))),
-                verdict=str(r["verdict"]),
-                payload=json.loads(str(r["payload_json"])),
-                prev_hash=str(r["prev_hash"]),
-                entry_hash=str(r["entry_hash"]),
-            )
-            for r in rows
-        ]
+        entries = [self._row_to_entry(r) for r in rows]
         self._summary_cache[cache_key] = entries
         return list(entries)
 

@@ -113,6 +113,59 @@ class TestWellClauseFuser(unittest.TestCase):
         self.assertEqual(top.clause_id, "CL-SOUTH-FAULT-01")
         self.assertIn("南区", top.matched_terms)
 
+    def test_ips_debias_promotes_low_exposure_only_within_close_band(self) -> None:
+        near_tied = [
+            ClauseCorpusItem(
+                clause_id="CL-HIGH-EXP",
+                sop_id="SOP-A",
+                well_zone="ZONE-EAST-REINJ",
+                allowed_ops=("REINJECTION",),
+                title="东区回灌泵压规范甲",
+                body="东区回灌井泵压 35.5 MPa 排量 115 m3/h",
+                pressure_limit_mpa=35.5,
+                temp_limit_degc=135.0,
+                flow_limit_m3h=115.0,
+                exposure_rank=1,
+            ),
+            ClauseCorpusItem(
+                clause_id="CL-LOW-EXP",
+                sop_id="SOP-B",
+                well_zone="ZONE-EAST-REINJ",
+                allowed_ops=("REINJECTION",),
+                title="东区回灌泵压规范乙",
+                body="东区回灌井泵压 35.4 MPa 排量 110 m3/h",
+                pressure_limit_mpa=35.4,
+                temp_limit_degc=134.0,
+                flow_limit_m3h=110.0,
+                exposure_rank=9,
+            ),
+        ]
+        kwargs = dict(
+            query_text="东区回灌泵压",
+            corpus=near_tied,
+            query_pressure_mpa=35.5,
+            query_zones=("ZONE-EAST-REINJ",),
+            query_ops=("REINJECTION",),
+        )
+        plain = WellClauseFuserService(FusionConfig(top_k=1, ips_relevance_epsilon_rel=0.0))
+        debiased = WellClauseFuserService(FusionConfig(top_k=1, ips_relevance_epsilon_rel=0.05))
+        # Near-tied relevance: raw RRF order keeps the high-exposure clause on top,
+        # while the debias band lets the under-exposed clause enter the top-k.
+        self.assertEqual(plain.fuse_candidates(**kwargs).hits[0].clause_id, "CL-HIGH-EXP")
+        self.assertEqual(debiased.fuse_candidates(**kwargs).hits[0].clause_id, "CL-LOW-EXP")
+
+        # Clearly less relevant low-exposure clauses stay outside the band.
+        rep = WellClauseFuserService(FusionConfig(top_k=2, ips_relevance_epsilon_rel=0.01)).fuse_candidates(
+            query_text="rb-04 东区回灌压裂 35.5 MPa",
+            corpus=self.corpus,
+            query_pressure_mpa=35.5,
+            query_temp_degc=130.0,
+            query_flow_m3h=108.0,
+            query_zones=("ZONE-EAST-REINJ",),
+            query_ops=("REINJECTION",),
+        )
+        self.assertEqual(rep.hits[0].clause_id, "CL-EAST-REINJ-02")
+
 
 if __name__ == "__main__":
     unittest.main()

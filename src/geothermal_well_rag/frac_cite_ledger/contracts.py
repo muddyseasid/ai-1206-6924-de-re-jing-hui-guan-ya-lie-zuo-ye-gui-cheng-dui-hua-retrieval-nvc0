@@ -26,6 +26,7 @@ class ChecklistLedgerEntry:
     payload: dict[str, Any]
     prev_hash: str
     entry_hash: str
+    request_fingerprint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -42,6 +43,7 @@ class ChecklistLedgerEntry:
             "payload": dict(self.payload),
             "prev_hash": self.prev_hash,
             "entry_hash": self.entry_hash,
+            "request_fingerprint": self.request_fingerprint,
         }
 
 

@@ -65,7 +65,8 @@ CREATE TABLE IF NOT EXISTS cite_ledger (
     verdict TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     prev_hash TEXT NOT NULL,
-    entry_hash TEXT NOT NULL
+    entry_hash TEXT NOT NULL,
+    request_fingerprint TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -102,6 +103,19 @@ class SQLiteWalStore:
     def _init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            self._migrate_cite_ledger(conn)
+
+    @staticmethod
+    def _migrate_cite_ledger(conn: sqlite3.Connection) -> None:
+        """Backfill request_fingerprint column on databases created before idempotency support."""
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(cite_ledger)")}
+        if "request_fingerprint" not in cols:
+            conn.execute(
+                "ALTER TABLE cite_ledger ADD COLUMN request_fingerprint TEXT NOT NULL DEFAULT ''"
+            )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_cite_ledger_fingerprint ON cite_ledger(request_fingerprint)"
+        )
 
     @contextmanager
     def immediate_tx(self) -> Iterator[sqlite3.Connection]:

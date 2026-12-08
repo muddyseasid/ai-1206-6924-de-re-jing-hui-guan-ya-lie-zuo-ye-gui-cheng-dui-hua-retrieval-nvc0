@@ -225,6 +225,7 @@ class ThermalGroundCheckService:
             flow_limit_m3h=ev.flow_limit_m3h,
             verdict=GroundingVerdict.GROUNDED,
             overlap_ratio=overlap,
+            citation=ev.build_citation(),
         )
 
     def build_and_verify_checklist(
@@ -236,6 +237,7 @@ class ThermalGroundCheckService:
         requested_temp_degc: float | None = None,
         requested_flow_m3h: float | None = None,
         max_items: int = 3,
+        selected_clause_ids: Sequence[str] | None = None,
     ) -> GroundedChecklistResult:
         """Check Helmholtz OOD gate and produce sentence-verified fracturing checklist."""
         logits = [ev.calibrated_logit for ev in evidence_list]
@@ -252,11 +254,15 @@ class ThermalGroundCheckService:
             )
 
         source_by_id = {ev.clause_id: ev for ev in evidence_list}
+        if selected_clause_ids is None:
+            chosen = list(evidence_list[:max_items])
+        else:
+            chosen = [source_by_id[cid] for cid in selected_clause_ids if cid in source_by_id][:max_items]
         verified: list[ChecklistSentence] = []
         rejected: list[ChecklistSentence] = []
         warnings: list[str] = []
 
-        for idx, ev in enumerate(evidence_list[:max_items], start=1):
+        for idx, ev in enumerate(chosen, start=1):
             draft = ChecklistSentence(
                 sentence_id=f"CHK-{idx:02d}",
                 text=(
@@ -292,6 +298,7 @@ class ThermalGroundCheckService:
         revoked_hits = sum(1 for r in rejected if r.verdict == GroundingVerdict.REVOKED_CITE_BLOCKED)
         decision = "CHECKLIST_ISSUED" if verified else "ABSTAIN_UNGROUNDED"
         cited = tuple(item.cited_clause_id for item in verified)
+        citations = tuple(item.citation for item in verified if item.citation is not None)
         return GroundedChecklistResult(
             decision=decision,
             ood_assessment=ood,
@@ -300,4 +307,5 @@ class ThermalGroundCheckService:
             cited_clause_ids=cited,
             revoked_citation_count=revoked_hits,
             parameter_warnings=tuple(warnings),
+            citations=citations,
         )

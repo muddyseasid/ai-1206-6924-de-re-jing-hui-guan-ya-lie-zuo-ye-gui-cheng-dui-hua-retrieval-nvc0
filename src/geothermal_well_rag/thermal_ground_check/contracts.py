@@ -43,6 +43,25 @@ class GroundingConfig:
 
 
 @dataclass(frozen=True)
+class ClauseCitation:
+    """Citable regulatory reference for a grounded checklist sentence."""
+
+    clause_id: str
+    sop_id: str
+    sop_family: str
+    clause_slot: str
+    well_zone: str
+    title: str
+    edition_id: str
+    effective_start_utc: str
+    effective_end_utc: str
+    reference: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
 class SourceClauseEvidence:
     """Authorized, non-revoked SOP clause supplied to the grounding verifier."""
 
@@ -57,6 +76,30 @@ class SourceClauseEvidence:
     calibrated_logit: float
     matched_terms: tuple[str, ...] = field(default_factory=tuple)
     status: str = "ACTIVE"
+    sop_family: str = ""
+    clause_slot: str = ""
+    effective_start_utc: str = ""
+    effective_end_utc: str = ""
+    edition_id: str = ""
+
+    def build_citation(self) -> ClauseCitation:
+        """Format a stable, citable reference string for this clause."""
+        slot = self.clause_slot or self.clause_id
+        reference = f"{self.sop_id}§{slot}/{self.clause_id}"
+        if self.edition_id:
+            reference = f"{reference}@{self.edition_id}"
+        return ClauseCitation(
+            clause_id=self.clause_id,
+            sop_id=self.sop_id,
+            sop_family=self.sop_family,
+            clause_slot=self.clause_slot,
+            well_zone=self.well_zone,
+            title=self.title,
+            edition_id=self.edition_id,
+            effective_start_utc=self.effective_start_utc,
+            effective_end_utc=self.effective_end_utc,
+            reference=reference,
+        )
 
 
 @dataclass(frozen=True)
@@ -72,6 +115,7 @@ class ChecklistSentence:
     flow_limit_m3h: float
     verdict: GroundingVerdict
     overlap_ratio: float
+    citation: ClauseCitation | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,6 +128,7 @@ class ChecklistSentence:
             "flow_limit_m3h": round(self.flow_limit_m3h, 4),
             "verdict": self.verdict.value,
             "overlap_ratio": round(self.overlap_ratio, 4),
+            "citation": self.citation.to_dict() if self.citation is not None else None,
         }
 
 
@@ -118,6 +163,10 @@ class GroundedChecklistResult:
     cited_clause_ids: tuple[str, ...]
     revoked_citation_count: int
     parameter_warnings: tuple[str, ...] = field(default_factory=tuple)
+    citations: tuple[ClauseCitation, ...] = field(default_factory=tuple)
+    scope_notice: str = "AUTHORIZED_MATCH"
+    restricted_match_count: int = 0
+    op_basis: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -128,4 +177,8 @@ class GroundedChecklistResult:
             "cited_clause_ids": list(self.cited_clause_ids),
             "revoked_citation_count": self.revoked_citation_count,
             "parameter_warnings": list(self.parameter_warnings),
+            "citations": [c.to_dict() for c in self.citations],
+            "scope_notice": self.scope_notice,
+            "restricted_match_count": self.restricted_match_count,
+            "op_basis": dict(self.op_basis),
         }

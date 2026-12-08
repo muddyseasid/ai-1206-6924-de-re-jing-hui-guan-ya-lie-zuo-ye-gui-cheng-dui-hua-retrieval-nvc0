@@ -7,12 +7,13 @@
 ## 核心能力
 
 - **多轮压裂/井温追问解析 (`frac_dialog_lexer`)**：全半角、零宽字符、单位（`MPa/bar/psi/kPa`、`℃/℉/K`、`m³/h/L/s/L/min/bpm`）归一化，维护精确原始字符 `[char_start, char_end)` 与 UTF-8 字节 `[byte_start, byte_end)` 偏移映射，支持多轮指代继承。
-- **井区 ACL 前置裁剪 (`wellzone_acl_pruner`)**：在检索召回前按操作员井区白名单、密级等级、作业资质及严格半开 UTC 有效期 `[start, end)` 进行裁剪，检出同井区重叠失效/生效窗口冲突。
+- **井区 ACL 前置裁剪 (`wellzone_acl_pruner`)**：在检索召回前按操作员井区白名单、密级等级、作业资质及严格半开 UTC 有效期 `[start, end)` 进行裁剪，检出同井区重叠失效/生效窗口冲突。对话推断的井区/工序只参与排序，不作为 ACL 过滤条件。
 - **修订链消环与作废阻断 (`injection_rev_resolver`)**：通过 Tarjan 强连通分量缩点消环构建规程修订 DAG，彻底屏蔽 `REVOKED` / `SUPERSEDED` 的旧版压裂压力与排量参数条文。
-- **尺度不变多路融合 (`well_clause_fuser`)**：BM25 规程词项检索与地热工况向量余弦经 RRF（Reciprocal Rank Fusion）尺度不变融合，并叠加 IPS 曝光位置纠偏。
-- **逐句引文核验与 OOD 拒答 (`thermal_ground_check`)**：极值平移 LogSumExp + 温度缩放概率校准 + Helmholtz 自由能域外拒答，逐句核验压力/温度/排量数值与有效规程条文一致。
+- **尺度不变多路融合 (`well_clause_fuser`)**：BM25 规程词项检索与地热工况向量余弦经 RRF（Reciprocal Rank Fusion）尺度不变融合，并在相对相关性接近带宽内按 IPS 曝光位置纠偏重排，使低曝光条款能进入原本排不进的引用名单。
+- **逐句引文核验与 OOD 拒答 (`thermal_ground_check`)**：极值平移 LogSumExp + 温度缩放概率校准 + Helmholtz 自由能域外拒答，逐句核验压力/温度/排量数值与有效规程条文一致，并为每条核对单产出可引用条款（`SOP§槽位/条款@版本` 引文）。
+- **协同工序名额仲裁（编排层）**：主井区保底引用名额，协同工序缺依据时按协同图确定性让位补引；核对单以 `scope_notice` 区分越权（`RESTRICTED_MATCH_EXISTS`）与授权范围内没查到（`NO_MATCH_IN_AUTHORIZED_SCOPE`），响应全程不暴露受限条款标识与内容。
 - **规程版本库与跨模块失效 (`geo_edition_vault`)**：基于 SQLite WAL `BEGIN IMMEDIATE` 事务乐观锁执行发布、作废与回滚，生成新 `config_hash` 并同步广播失效下游三模块缓存。
-- **防篡改核对单台账 (`frac_cite_ledger`)**：SHA-256 哈希链审计台账与 `os.replace` 原子 JSON 导出。
+- **防篡改核对单台账 (`frac_cite_ledger`)**：SHA-256 哈希链审计台账与 `os.replace` 原子 JSON 导出；按请求指纹（操作员权限 + 规程 `config_hash` + 请求内容）幂等去重——权限与规程未变时重试返回原核对单与原回执，台账不重复记账。
 - **离线评测与防除零保护 (`well_rag_eval`)**：输出 Recall@K、引文核验率、越权与作废泄漏计数，安全区分空相关集、空预测集与全负桶。
 
 ## 快速运行

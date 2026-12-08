@@ -108,6 +108,108 @@ class TestFracCiteLedger(unittest.TestCase):
         self.assertEqual(cleared, 1)
         self.assertEqual(self.ledger.active_config_hash, "cfg-v2")
 
+    def test_idempotent_fingerprint_replay_does_not_double_record(self) -> None:
+        kwargs = dict(
+            operator_id="op1",
+            well_zone="ZONE-EAST-REINJ",
+            config_hash="cfg-v1",
+            query_text="东区泵压上限",
+            cited_clause_ids=("CL-EAST-REINJ-02",),
+            revoked_blocked_ids=(),
+            verdict="CHECKLIST_ISSUED",
+            payload={"request_fingerprint": "fp-1"},
+            request_fingerprint="fp-1",
+        )
+        e1 = self.ledger.append_receipt(**kwargs)
+        e2 = self.ledger.append_receipt(**kwargs)
+        self.assertEqual(e1.entry_id, e2.entry_id)
+        self.assertEqual(e1.seq_no, e2.seq_no)
+        self.assertEqual(e2.request_fingerprint, "fp-1")
+
+        found = self.ledger.find_receipt_by_fingerprint("fp-1", config_hash="cfg-v1")
+        self.assertIsNotNone(found)
+        self.assertEqual(found.entry_id, e1.entry_id)
+
+        self.assertEqual(len(self.ledger.list_receipts(limit=10)), 1)
+        ver = self.ledger.verify_chain()
+        self.assertTrue(ver.valid)
+        self.assertEqual(ver.checked_count, 1)
+
+        other = dict(kwargs)
+        other["request_fingerprint"] = "fp-2"
+        other["payload"] = {"request_fingerprint": "fp-2"}
+        e3 = self.ledger.append_receipt(**other)
+        self.assertNotEqual(e3.entry_id, e1.entry_id)
+        self.assertEqual(len(self.ledger.list_receipts(limit=10)), 2)
+
+    def test_legacy_db_without_fingerprint_column_is_migrated(self) -> None:
+        import sqlite3
+
+        legacy_path = self.tmp_path / "legacy.sqlite3"
+        conn = sqlite3.connect(str(legacy_path))
+        conn.execute(
+            """
+            CREATE TABLE cite_ledger (
+                seq_no INTEGER PRIMARY KEY AUTOINCREMENT,
+                entry_id TEXT NOT NULL UNIQUE,
+                timestamp_utc TEXT NOT NULL,
+                operator_id TEXT NOT NULL,
+                well_zone TEXT NOT NULL,
+                config_hash TEXT NOT NULL,
+                query_digest TEXT NOT NULL,
+                cited_clause_ids_json TEXT NOT NULL,
+                revoked_blocked_ids_json TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                prev_hash TEXT NOT NULL,
+                entry_hash TEXT NOT NULL
+            )
+            """
+        )
+        prev_hash = GENESIS_HASH
+        entry_hash = FracCiteLedgerService._compute_entry_hash(
+            prev_hash=prev_hash,
+            entry_id="CHK-LEGACY01",
+            timestamp_utc="2026-01-01T00:00:00Z",
+            operator_id="op0",
+            well_zone="ZONE-EAST-REINJ",
+            config_hash="cfg-v0",
+            query_digest="d",
+            cited_clause_ids=(),
+            revoked_blocked_ids=(),
+            verdict="CHECKLIST_ISSUED",
+            payload={},
+        )
+        conn.execute(
+            "INSERT INTO cite_ledger VALUES (1, 'CHK-LEGACY01', '2026-01-01T00:00:00Z', "
+            "'op0', 'ZONE-EAST-REINJ', 'cfg-v0', 'd', '[]', '[]', 'CHECKLIST_ISSUED', '{}', ?, ?)",
+            (prev_hash, entry_hash),
+        )
+        conn.commit()
+        conn.close()
+
+        store = SQLiteWalStore(legacy_path)
+        ledger = FracCiteLedgerService(store, initial_config_hash="cfg-v0")
+        entry = ledger.append_receipt(
+            operator_id="op1",
+            well_zone="ZONE-EAST-REINJ",
+            config_hash="cfg-v0",
+            query_text="q",
+            cited_clause_ids=(),
+            revoked_blocked_ids=(),
+            verdict="ABSTAIN_OOD",
+            payload={},
+            request_fingerprint="fp-new",
+        )
+        self.assertEqual(entry.request_fingerprint, "fp-new")
+        self.assertIsNotNone(ledger.find_receipt_by_fingerprint("fp-new"))
+        self.assertTrue(ledger.verify_chain().valid)
+        legacy = ledger.find_receipt_by_fingerprint("")
+        self.assertIsNone(legacy)
+        rows = ledger.list_receipts(limit=10)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[-1].request_fingerprint, "")
+
 
 if __name__ == "__main__":
     unittest.main()

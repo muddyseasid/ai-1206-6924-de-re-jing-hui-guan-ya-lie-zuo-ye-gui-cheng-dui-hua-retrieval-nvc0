@@ -2,6 +2,7 @@
 
 from geothermal_well_rag.thermal_ground_check.contracts import (
     ChecklistSentence,
+    ClauseCitation,
     GroundedChecklistResult,
     GroundingConfig,
     GroundingVerdict,
@@ -17,6 +18,7 @@ from geothermal_well_rag.thermal_ground_check.service import (
 
 __all__ = [
     "ChecklistSentence",
+    "ClauseCitation",
     "GroundedChecklistResult",
     "GroundingConfig",
     "GroundingVerdict",

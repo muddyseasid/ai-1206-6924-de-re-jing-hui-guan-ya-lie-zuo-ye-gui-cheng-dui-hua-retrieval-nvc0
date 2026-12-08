@@ -123,6 +123,32 @@ class WellClauseFuserService:
     def __init__(self, config: FusionConfig | None = None) -> None:
         self.config = config or FusionConfig()
 
+    @staticmethod
+    def _ips_debiased_order(
+        hits: Sequence[FusedClauseHit],
+        epsilon_rel: float,
+    ) -> list[FusedClauseHit]:
+        """Re-rank so low-exposure clauses within a close-relevance band win via IPS.
+
+        Candidates whose RRF score lies within ``epsilon_rel`` (relative to the
+        best remaining score) of that best score are treated as near-tied on
+        relevance; inside the band the highest ``ips_adjusted_score``
+        (inverse-propensity debiased) is emitted first, letting under-exposed
+        clauses enter a top-k they could not reach on raw RRF order alone.
+        ``epsilon_rel == 0`` degenerates to the plain RRF ordering.
+        """
+        remaining = sorted(hits, key=lambda h: (-h.rrf_score, -h.ips_adjusted_score, h.clause_id))
+        ordered: list[FusedClauseHit] = []
+        rel = max(0.0, epsilon_rel)
+        while remaining:
+            best_rrf = remaining[0].rrf_score
+            eps = rel * best_rrf
+            band = [h for h in remaining if best_rrf - h.rrf_score <= eps]
+            pick = min(band, key=lambda h: (-h.ips_adjusted_score, -h.rrf_score, h.clause_id))
+            ordered.append(pick)
+            remaining.remove(pick)
+        return ordered
+
     def _compute_bm25_scores(
         self,
         query_tokens: list[str],
@@ -260,7 +286,7 @@ class WellClauseFuserService:
                 )
             )
 
-        hits.sort(key=lambda h: (-h.rrf_score, -h.ips_adjusted_score, h.clause_id))
+        hits = self._ips_debiased_order(hits, self.config.ips_relevance_epsilon_rel)
         limit = self.config.top_k if top_k is None else max(1, top_k)
         return FusionReport(
             hits=tuple(hits[:limit]),

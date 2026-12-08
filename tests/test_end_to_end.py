@@ -92,6 +92,179 @@ class TestEndToEndGeothermalRag(unittest.TestCase):
         self.assertEqual(res["grounding"]["revoked_citation_count"], 0)
         self.assertTrue(any("PRESSURE_EXCEEDS_LIMIT" in w for w in res["grounding"]["parameter_warnings"]))
 
+    def test_checklist_items_carry_citable_clause_references(self) -> None:
+        op_east = self.orch.seed_data["principals"][0]
+        res = self.orch.ask_checklist(
+            operator_dict=op_east,
+            turns=["RB-04 井东区回灌压裂泵压上限是多少？"],
+            query_utc="2026-06-15T08:00:00Z",
+        )
+        grounding = res["grounding"]
+        self.assertEqual(grounding["decision"], "CHECKLIST_ISSUED")
+        citations = grounding["citations"]
+        self.assertEqual(len(citations), len(grounding["cited_clause_ids"]))
+        first = citations[0]
+        self.assertEqual(first["clause_id"], "CL-EAST-REINJ-02")
+        self.assertIn("SOP-EAST-2026", first["reference"])
+        self.assertIn("CL-EAST-REINJ-02", first["reference"])
+        self.assertEqual(first["edition_id"], res["edition_id"])
+        self.assertEqual(first["clause_slot"], "MAX_PUMP_PRESSURE")
+        for item in grounding["checklist_items"]:
+            self.assertIsNotNone(item["citation"])
+            self.assertIn(item["cited_clause_id"], item["citation"]["reference"])
+
+    def test_inferred_zones_and_ops_steer_ranking_not_acl_filtering(self) -> None:
+        op_east = self.orch.seed_data["principals"][0]
+        res = self.orch.ask_checklist(
+            operator_dict=op_east,
+            turns=["RB-04 井东区回灌压裂泵压上限是多少？"],
+            query_utc="2026-06-15T08:00:00Z",
+        )
+        # Inferred zone EAST must not filter the authorized pool: NORTH clauses stay permitted.
+        permitted = set(res["acl_prune"]["permitted_clause_ids"])
+        self.assertIn("CL-EAST-REINJ-02", permitted)
+        self.assertIn("CL-NORTH-HDR-02", permitted)
+        # Ranking still targets the inferred zone: the EAST clause leads the checklist.
+        self.assertEqual(res["grounding"]["cited_clause_ids"][0], "CL-EAST-REINJ-02")
+        # Denied clauses are aggregated into reason counts, never listed per-clause.
+        self.assertNotIn("denied_decisions", res["acl_prune"])
+        self.assertIn("denied_summary", res["acl_prune"])
+
+    def test_collaborative_procedure_coverage_with_slot_arbitration(self) -> None:
+        op_chief = self.orch.seed_data["principals"][2]
+        res = self.orch.ask_checklist(
+            operator_dict=op_chief,
+            turns=["北区干热岩压裂兼做阶梯排量测试，泵压上限多少？"],
+            query_utc="2026-06-15T08:00:00Z",
+        )
+        self.assertEqual(res["grounding"]["decision"], "CHECKLIST_ISSUED")
+        cited = res["grounding"]["cited_clause_ids"]
+        # The collaborative STEP_RATE_TEST procedure gains a citation basis.
+        self.assertIn("CL-SOUTH-FAULT-01", cited)
+        self.assertIn("CL-SOUTH-FAULT-01", res["slot_arbitration"]["collab_cited_clause_ids"])
+        basis = res["grounding"]["op_basis"]
+        self.assertEqual(basis.get("HYDRAULIC_FRAC"), "CITED")
+        self.assertEqual(basis.get("STEP_RATE_TEST"), "CITED")
+        # The main-zone guaranteed floor is retained.
+        main_zone_cited = [c for c in cited if c.startswith("CL-NORTH")]
+        self.assertGreaterEqual(len(main_zone_cited), res["slot_arbitration"]["main_zone_min_slots"])
+
+    def test_slot_arbitration_yields_main_zone_excess_to_collaborative_op(self) -> None:
+        from geothermal_well_rag.well_clause_fuser import FusedClauseHit
+
+        def hit(cid: str, zone: str, rrf: float) -> FusedClauseHit:
+            return FusedClauseHit(
+                clause_id=cid,
+                sop_id="SOP-X",
+                well_zone=zone,
+                bm25_raw=1.0,
+                cosine_raw=0.5,
+                rank_bm25=1,
+                rank_vec=1,
+                rrf_score=rrf,
+                ips_weight=1.0,
+                ips_adjusted_score=rrf,
+                calibrated_logit=5.0,
+                matched_terms=(),
+            )
+
+        hits = [
+            hit("CL-M1", "ZONE-EAST-REINJ", 0.016),
+            hit("CL-M2", "ZONE-EAST-REINJ", 0.015),
+            hit("CL-M3", "ZONE-EAST-REINJ", 0.014),
+            hit("CL-C1", "ZONE-NORTH-HDR", 0.013),
+        ]
+        clause_ops = {
+            "CL-M1": ("REINJECTION",),
+            "CL-M2": ("REINJECTION",),
+            "CL-M3": ("REINJECTION",),
+            "CL-C1": ("THERMAL_STIMULATION",),
+        }
+        selected, notes = self.orch._arbitrate_slots(
+            hits=hits,
+            collab_source_hits=hits,
+            clause_ops=clause_ops,
+            primary_zone="ZONE-EAST-REINJ",
+            primary_op="REINJECTION",
+            collab_ops=["THERMAL_STIMULATION"],
+            max_items=3,
+        )
+        # Graph-registered collaborative op: the excess main-zone citation yields.
+        self.assertIn("CL-C1", selected)
+        self.assertEqual(notes["yielded_clause_ids"], ["CL-M3"])
+        self.assertIn("CL-M1", selected)  # guaranteed floor never yields
+
+        # Ops outside the collaboration graph are denied a slot instead of yielding.
+        selected2, notes2 = self.orch._arbitrate_slots(
+            hits=hits,
+            collab_source_hits=hits,
+            clause_ops={**clause_ops, "CL-C1": ("ACID_PREFLUSH",)},
+            primary_zone="ZONE-EAST-REINJ",
+            primary_op="REINJECTION",
+            collab_ops=["ACID_PREFLUSH"],
+            max_items=3,
+        )
+        self.assertNotIn("CL-C1", selected2)
+        self.assertEqual(notes2["slot_denied_ops"], ["ACID_PREFLUSH"])
+        self.assertEqual(notes2["yielded_clause_ids"], [])
+
+    def test_scope_notice_distinguishes_unauthorized_from_not_found(self) -> None:
+        op_south = self.orch.seed_data["principals"][1]
+        res = self.orch.ask_checklist(
+            operator_dict=op_south,
+            turns=["请给出先导试验井区高温酸化预处理 72 MPa 泵压规范"],
+            query_utc="2026-06-15T08:00:00Z",
+        )
+        self.assertEqual(res["grounding"]["decision"], "ABSTAIN_OOD")
+        self.assertEqual(res["grounding"]["scope_notice"], "RESTRICTED_MATCH_EXISTS")
+        self.assertGreaterEqual(res["grounding"]["restricted_match_count"], 1)
+        # Restricted clause identity and content must not leak anywhere in the response.
+        blob = json.dumps(res, ensure_ascii=False)
+        self.assertNotIn("CL-PILOT-ACID-01", blob)
+        self.assertNotIn("酸化预处理绝密", blob)
+        self.assertNotIn("ZONE-PILOT-TEST", json.dumps(res["acl_prune"], ensure_ascii=False))
+
+        res2 = self.orch.ask_checklist(
+            operator_dict=op_south,
+            turns=["先导试验井区阶梯排量测试限压规程"],
+            query_utc="2026-06-15T08:00:00Z",
+        )
+        self.assertEqual(res2["grounding"]["decision"], "ABSTAIN_OOD")
+        self.assertEqual(res2["grounding"]["scope_notice"], "NO_MATCH_IN_AUTHORIZED_SCOPE")
+        self.assertEqual(res2["grounding"]["restricted_match_count"], 0)
+
+    def test_idempotent_retry_returns_original_checklist_without_double_ledger(self) -> None:
+        op_east = self.orch.seed_data["principals"][0]
+        turns = ["RB-04 井东区回灌压裂泵压上限是多少？"]
+        kwargs = dict(operator_dict=op_east, turns=turns, query_utc="2026-06-15T08:00:00Z")
+
+        r1 = self.orch.ask_checklist(**kwargs)
+        self.assertFalse(r1["idempotent_replay"])
+        count_after_first = len(self.orch.ledger.list_receipts(limit=100))
+
+        r2 = self.orch.ask_checklist(**kwargs)
+        self.assertTrue(r2["idempotent_replay"])
+        self.assertEqual(r1["grounding"], r2["grounding"])
+        self.assertEqual(r1["request_fingerprint"], r2["request_fingerprint"])
+        self.assertEqual(r1["ledger_receipt"]["entry_id"], r2["ledger_receipt"]["entry_id"])
+        self.assertEqual(len(self.orch.ledger.list_receipts(limit=100)), count_after_first)
+
+        # Changed permissions -> different fingerprint -> fresh checklist and new ledger entry.
+        op_narrow = dict(op_east)
+        op_narrow["allowed_zones"] = ["ZONE-EAST-REINJ"]
+        r3 = self.orch.ask_checklist(operator_dict=op_narrow, turns=turns, query_utc="2026-06-15T08:00:00Z")
+        self.assertFalse(r3["idempotent_replay"])
+        self.assertNotEqual(r3["ledger_receipt"]["entry_id"], r1["ledger_receipt"]["entry_id"])
+
+        # SOP edition change -> new config_hash -> fresh checklist, no replay.
+        cur = self.orch.vault.get_active_edition()
+        self.orch.revoke_clause(expected_version=cur.version_num, clause_id="CL-EAST-THERM-01", author="chief")
+        r4 = self.orch.ask_checklist(**kwargs)
+        self.assertFalse(r4["idempotent_replay"])
+        self.assertNotEqual(r4["ledger_receipt"]["entry_id"], r1["ledger_receipt"]["entry_id"])
+        self.assertNotIn("CL-EAST-THERM-01", r4["grounding"]["cited_clause_ids"])
+        self.assertTrue(self.orch.ledger.verify_chain().valid)
+
     def test_demo_and_degraded_modes_run_cleanly(self) -> None:
         demo_out = self.orch.run_demo()
         self.assertEqual(demo_out["checklist_decision"], "CHECKLIST_ISSUED")

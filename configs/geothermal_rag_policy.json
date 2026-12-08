@@ -7,7 +7,8 @@
     "bm25_weight": 0.55,
     "vector_weight": 0.45,
     "ips_decay": 0.85,
-    "top_k": 5
+    "top_k": 5,
+    "ips_relevance_epsilon_rel": 0.015
   },
   "grounding": {
     "temperature": 1.15,
@@ -26,5 +27,17 @@
   "dialog": {
     "max_history_turns": 6,
     "carry_decay": 0.85
+  },
+  "collaboration": {
+    "graph": {
+      "REINJECTION": ["STEP_RATE_TEST", "THERMAL_STIMULATION"],
+      "HYDRAULIC_FRAC": ["THERMAL_STIMULATION", "STEP_RATE_TEST", "ACID_PREFLUSH"],
+      "THERMAL_STIMULATION": ["HYDRAULIC_FRAC", "REINJECTION"],
+      "STEP_RATE_TEST": ["REINJECTION"],
+      "ACID_PREFLUSH": ["HYDRAULIC_FRAC"]
+    },
+    "main_zone_min_slots": 1,
+    "collab_max_slots": 1,
+    "max_checklist_items": 3
   }
 }
